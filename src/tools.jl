@@ -68,9 +68,6 @@ padtuple(t, x, N) = ntuple(i -> i <= length(t) ? t[i] : x, N)
     return s[is, is]
 end
 
-# allunique(f, v) for v sorted such that elements with equal f are adjacent. No allocations.
-allunique_sorted(f, v) = all(i -> f(v[i]) != f(v[i+1]), firstindex(v):lastindex(v)-1)
-
 # find indices in range 1:L that are not in inds, assuming inds is sorted and unique
 inds_complement(val, inds::SVector) = SVector(inds_complement(val, Tuple(inds)))
 inds_complement(::Val{L}, inds::NTuple{L´,Integer}) where {L,L´} =
@@ -403,6 +400,23 @@ function merge_sparse(mats, ::Type{B} = eltype(first(mats))) where {B}
     end
     matrix = sparse(collector, ncols, ncols)
     return matrix
+end
+
+# Escape hatch to mutate a ReadOnlyArray
+unlock(a::ReadOnlyArray) = parent(a)
+
+# (A[i, j], true) if stored, (0, false) otherwise. Binary search over the rows of column j,
+# like A[i, j] but without its overhead, for hot loops
+function stored_or_zero(A::SparseMatrixCSC, i, j)
+    rows, colptr = rowvals(A), getcolptr(A)
+    lo, hi = Int(colptr[j]), Int(colptr[j+1]) - 1
+    @inbounds while lo <= hi
+        mid = (lo + hi) >>> 1
+        r = rows[mid]
+        r == i && return nonzeros(A)[mid], true
+        r < i ? (lo = mid + 1) : (hi = mid - 1)
+    end
+    return zero(eltype(A)), false
 end
 
 # In-place muladd(A, b, C), i.e. C .+= b * A (+ b´ * A´), preserving the
