@@ -577,3 +577,87 @@ end
 unitcell_hamiltonian(ph::ParametricHamiltonian) = unitcell_hamiltonian(hamiltonian(ph))
 
 #endregion
+
+############################################################################################
+# Hermiticity checks
+#region
+
+# h[dn] ≈ h[-dn]' for all dn, up to rtol times the largest |h[dn][i,j]| as ishermitian_approx
+# (see tools.jl), so it agrees with the eigensolver's check on Bloch matrices. A missing -dn is
+# a zero harmonic. Harmonics dn and -dn are adjacent (see harmonic_order). No allocations.
+function LinearAlgebra.ishermitian(h::Hamiltonian{T}; rtol = 64 * eps(T)) where {T}
+    hars = harmonics(h)
+    atol2 = rtol^2 * maximum(har -> maximum(abs2, nonzeros(flat(har)); init = zero(T)), hars)
+    i = firstindex(hars)
+    while i <= lastindex(hars)
+        A, dn = flat(hars[i]), dcell(hars[i])
+        if iszero(dn)
+            ishermitian_harmonic(A, atol2) || return false
+            i += 1
+        elseif i < lastindex(hars) && dcell(hars[i+1]) == -dn
+            A´ = flat(hars[i+1])
+            isadj, nfound = isadjoint_approx(A, A´, atol2)
+            isadj || return false
+            # stored A´ entries not found as A' entries are still unchecked
+            nfound == nnz(A´) || first(isadjoint_approx(A´, A, atol2)) || return false
+            i += 2
+        else
+            all(x -> abs2(x) <= atol2, nonzeros(A)) || return false    # no -dn partner
+            i += 1
+        end
+    end
+    return true
+end
+
+# Whether each stored A[i,j] ≈ conj(A´[j,i]), up to a squared difference atol2, and the
+# number of those A´[j,i] that are stored entries of A´
+function isadjoint_approx(A::SparseMatrixCSC, A´::SparseMatrixCSC, atol2)
+    rows, vals = rowvals(A), nonzeros(A)
+    nfound = 0
+    @inbounds for j in axes(A, 2), ptr in nzrange(A, j)
+        x´, found = stored_or_zero(A´, j, rows[ptr])
+        abs2(vals[ptr] - conj(x´)) <= atol2 || return false, nfound
+        nfound += found
+    end
+    return true, nfound
+end
+
+# Like isadjoint_approx(A, A, atol2), with half the searches: the diagonal needs none, and
+# each upper entry (i < j) is checked against its lower partner. Lower entries that were not
+# found as such partners are checked afterwards, if any.
+function ishermitian_harmonic(A::SparseMatrixCSC, atol2)
+    rows, vals = rowvals(A), nonzeros(A)
+    nlower = nfound = 0
+    @inbounds for j in axes(A, 2), ptr in nzrange(A, j)
+        i, x = rows[ptr], vals[ptr]
+        if i == j
+            abs2(x - conj(x)) <= atol2 || return false
+        elseif i < j
+            x´, found = stored_or_zero(A, j, i)
+            abs2(x - conj(x´)) <= atol2 || return false
+            nfound += found
+        else
+            nlower += 1
+        end
+    end
+    nfound == nlower && return true
+    @inbounds for j in axes(A, 2), ptr in nzrange(A, j)
+        i = rows[ptr]
+        i > j || continue
+        x´, _ = stored_or_zero(A, j, i)
+        abs2(vals[ptr] - conj(x´)) <= atol2 || return false
+    end
+    return true
+end
+
+LinearAlgebra.ishermitian(::ParametricHamiltonian) =
+    argerror("`ishermitian(::ParametricHamiltonian)` not supported, as the result can depend on the values of parameters.")
+
+# Eigenstate-based algorithms (Lehmann sums, densitymatrix) assume orthonormal eigenstates
+function check_hermitian(h::Hamiltonian)
+    ishermitian(h) ||
+        argerror("Required a Hermitian Hamiltonian, but received a non-Hermitian one")
+    return h
+end
+
+#endregion

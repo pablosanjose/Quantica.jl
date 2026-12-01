@@ -16,6 +16,7 @@ using FunctionWrappers: FunctionWrapper
 using ExprTools
 using IntervalTrees
 using FrankenTuples
+using ReadOnlyArrays: ReadOnlyArray, ReadOnlyVector
 using Statistics: mean
 using QuadGK
 using SpecialFunctions

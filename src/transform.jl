@@ -83,10 +83,15 @@ struct StitchModifier{H<:ParametricHamiltonian,W<:Tuple,D<:Tuple} <: AppliedModi
     ph::H
     wrapped_phases::W
     groups_dcells_uw::D
+    nnzs::Vector{Int}       # number of stored entries in each harmonic of the stitched h´
 end
 
-StitchModifier(ph, (wp, wa, ua)) =
-    StitchModifier(ph, wp, stitch_groups(harmonics(parent(ph)), wa, ua))
+function StitchModifier(ph, h´::Hamiltonian, (wp, wa, ua))
+    wrapped_phases = wp
+    groups_dcells_uw = stitch_groups(harmonics(parent(ph)), wa, ua)
+    nnzs = [nnz(unflat(har)) for har in harmonics(h´)]
+    return StitchModifier(ph, wrapped_phases, groups_dcells_uw, nnzs)
+end
 
 # groups of harmonic indices with same unwrapped (i.e. non-wrapped) dcell
 # dcells_u = dcell for each harmonic along unwrapped axes
@@ -127,7 +132,7 @@ function _stitch(ph::ParametricHamiltonian, wp, wa, ua)
     isempty(wa) && return minimal_callsafe_copy(ph)
     h = parent(ph)
     h´ = _stitch(h, missing, wa, ua)  # this returns a zero Hamiltonian
-    ph´ = parametric(h´, StitchModifier(ph, (wp, wa, ua)))
+    ph´ = parametric(h´, StitchModifier(ph, h´, (wp, wa, ua)))
     return ph´
 end
 
@@ -188,10 +193,10 @@ apply_bloch_phases!(vals::AbstractArray{T}, ::Missing, _) where {T} = fill!(vals
 Base.parent(m::StitchModifier) = m.ph
 
 # copy(StitchModifer) must dealias, since m.groups_dcells_uw can be mutated, e.g. by reverse_bravais!
-Base.copy(m::StitchModifier) = StitchModifier(m.ph, m.wrapped_phases, copy.(m.groups_dcells_uw))
+Base.copy(m::StitchModifier) = StitchModifier(m.ph, m.wrapped_phases, copy.(m.groups_dcells_uw), m.nnzs)
 
 # to make call! threadsafe, we must copy the wrapped m.ph
-minimal_callsafe_copy(m::StitchModifier, _) = StitchModifier(minimal_callsafe_copy(m.ph), m.wrapped_phases, m.groups_dcells_uw)
+minimal_callsafe_copy(m::StitchModifier, _) = StitchModifier(minimal_callsafe_copy(m.ph), m.wrapped_phases, m.groups_dcells_uw, m.nnzs)
 
 #endregion
 
@@ -221,14 +226,11 @@ end
 
 parameter_names(m::StitchModifier) = parameter_names(m.ph)
 
-# all parent harmonics that get summed into each stitched harmonic adds its pointers.
+# Each stored entry of a stitched harmonic is a sum over parent harmonics, so the stitch
+# modifies all of them. p[i] and nnzs[i] both refer to the i-th harmonic of the stitched h´
 function _merge_pointers!(p, m::StitchModifier)
-    hars = harmonics(hamiltonian(m.ph))
-    groups = first(m.groups_dcells_uw)
-    for (pn, group) in zip(p, groups)
-        for pn´ in group
-            append!(pn, eachindex(nonzeros(unflat(hars[pn´]))))
-        end
+    for (pn, n) in zip(p, m.nnzs)
+        append!(pn, 1:n)
         unique!(sort!(pn))
     end
     return p
@@ -287,7 +289,10 @@ function reverse_bravais!(ph::ParametricHamiltonian)
 end
 
 function flip_dcells!(h::Hamiltonian)
-    hars = harmonics(h)
+    # Writing into the read-only harmonics(h) is valid here: each matrix stays at its position,
+    # so modifiers and pointers(ph) that refer to harmonics by position remain correct, and
+    # partners dn, -dn only swap dn's, so they remain adjacent (see harmonic_order)
+    hars = unlock(harmonics(h))
     for (i, har) in enumerate(hars)
         hars[i] = Harmonic(-dcell(har), matrix(har))
     end

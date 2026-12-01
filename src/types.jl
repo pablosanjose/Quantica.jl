@@ -1395,9 +1395,21 @@ Base.size(h::Harmonic, i...) = size(matrix(h), i...)
 Base.isless(h::Harmonic, h´::Harmonic) = isless(harmonic_order(dcell(h)), harmonic_order(dcell(h´)))
 
 # Lexicographic sort key: 1) |dn|², so dn = 0 is first; 2) the lexicographically larger of
-# dn and -dn, shared by both, so the pair is adjacent; 3) whether dn is that larger one
-# (false < true), so the smaller one comes first within the pair.
-harmonic_order(dn) = (sum(abs2, dn), max(Tuple(dn), Tuple(-dn)), Tuple(dn) > Tuple(-dn))
+# dn and -dn, shared by both, so the pair is adjacent. The order within a pair is left free:
+# with a stable sort!, any order with these properties is then left unchanged. This matters
+# because e.g. flip_dcells! swaps the order within pairs, and modifiers and pointers(ph)
+# refer to harmonics by index, so a re-sort upon copying would mismatch them.
+harmonic_order(dn) = (sum(abs2, dn), max(Tuple(dn), Tuple(-dn)))
+
+# after sort!, harmonics with equal harmonic_order are adjacent and share dn up to a sign, so
+# all dn are unique iff no neighbors have equal dn and no three neighbors have equal order
+function allunique_sorted_harmonics(hars)
+    for i in firstindex(hars):lastindex(hars)-1
+        dcell(hars[i]) == dcell(hars[i+1]) && return false
+        i + 2 <= lastindex(hars) && !isless(hars[i], hars[i+2]) && return false
+    end
+    return true
+end
 
 Base.zero(h::Harmonic{<:Any,<:Any,B}) where {B} = Harmonic(zero(dcell(h)), zero(matrix(h)))
 
@@ -1453,20 +1465,31 @@ const AbstractHamiltonian1D{T,E,B} = AbstractHamiltonian{T,E,1,B}
 struct Hamiltonian{T,E,L,B} <: AbstractHamiltonian{T,E,L,B}
     lattice::Lattice{T,E,L}
     blockstruct::OrbitalBlockStructure{B}
-    harmonics::Vector{Harmonic{T,L,B}}
+    harmonics::ReadOnlyVector{Harmonic{T,L,B},Vector{Harmonic{T,L,B}}}  # see frozen_harmonics
     bloch::HybridSparseMatrix{T,B}
-    # Enforce sorted-dns-starting-from-zero invariant onto harmonics
     function Hamiltonian{T,E,L,B}(lattice, blockstruct, harmonics, bloch) where {T,E,L,B}
         n = nsites(lattice)
         all(har -> size(matrix(har)) == (n, n), harmonics) ||
             throw(DimensionMismatch("Harmonic $(size.(matrix.(harmonics), 1)) sizes don't match number of sites $n"))
-        sort!(harmonics)  # dn = 0 first, (-dn, dn) pairs adjacent (see isless), as addharmonics! needs
-        allunique_sorted(dcell, harmonics) ||  # equal dn are adjacent after sort!
-            argerror("Hamiltonian harmonics must have unique cell distances dn")
-        (isempty(harmonics) || !iszero(dcell(first(harmonics)))) && pushfirst!(harmonics,
-            Harmonic(zero(SVector{L,Int}), HybridSparseMatrix(blockstruct, spzeros(B, n, n))))
-        return new(lattice, blockstruct, harmonics, bloch)
+        harmonics´ = frozen_harmonics(harmonics, blockstruct, n)
+        return new(lattice, blockstruct, harmonics´, bloch)
     end
+end
+
+# The order of harmonics is set once, when a Hamiltonian is built from a fresh Vector, and is
+# then frozen in a ReadOnlyVector, since modifiers and pointers(ph) refer to harmonics by
+# position. Copies of a frozen harmonics keep its order. See also unlock.
+frozen_harmonics(hars::ReadOnlyVector, _...) = hars
+
+function frozen_harmonics(hars::Vector{Harmonic{T,L,B}}, blockstruct, n) where {T,L,B}
+    # dn = 0 first, (-dn, dn) pairs adjacent (see isless), as addharmonics! needs. Stable,
+    # so that an already sorted harmonics is left untouched, see harmonic_order
+    sort!(hars; alg = Base.Sort.DEFAULT_STABLE)
+    allunique_sorted_harmonics(hars) ||
+        argerror("Hamiltonian harmonics must have unique cell distances dn")
+    (isempty(hars) || !iszero(dcell(first(hars)))) && pushfirst!(hars,
+        Harmonic(zero(SVector{L,Int}), HybridSparseMatrix(blockstruct, spzeros(B, n, n))))
+    return ReadOnlyVector(hars)
 end
 
 #region ## API ##
@@ -1526,7 +1549,7 @@ similar_Array(h::AbstractHamiltonian{T}) where {T} =
 
 ## Hamiltonian
 
-Hamiltonian(l::Lattice{T,E,L}, b::OrbitalBlockStructure{B}, h::Vector{Harmonic{T,L,B}}, bl) where {T,E,L,B} =
+Hamiltonian(l::Lattice{T,E,L}, b::OrbitalBlockStructure{B}, h::AbstractVector{Harmonic{T,L,B}}, bl) where {T,E,L,B} =
     Hamiltonian{T,E,L,B}(l, b, h, bl)
 
 function Hamiltonian(l, b::OrbitalBlockStructure{B}, h) where {B}
@@ -1547,7 +1570,7 @@ harmonics(h::Hamiltonian) = h.harmonics
 bloch(h::Hamiltonian) = h.bloch
 
 minimal_callsafe_copy(h::Hamiltonian) = Hamiltonian(
-    lattice(h), blockstructure(h), copy.(harmonics(h)), copy_matrices(bloch(h)))
+    lattice(h), blockstructure(h), copy_harmonics(h), copy_matrices(bloch(h)))
 
 function flat_sync!(h::Hamiltonian)
     for har in harmonics(h)
@@ -1562,31 +1585,19 @@ Base.axes(h::Hamiltonian, i...) = axes(bloch(h), i...)
 Base.iszero(h::Hamiltonian) = all(iszero, harmonics(h))
 
 Base.copy(h::Hamiltonian) = Hamiltonian(
-    copy(lattice(h)), copy(blockstructure(h)), copy.(harmonics(h)), copy(bloch(h)))
+    copy(lattice(h)), copy(blockstructure(h)), copy_harmonics(h), copy(bloch(h)))
 
 copy_except_lattice(h::Hamiltonian, lat) = Hamiltonian(
-    lat, copy(blockstructure(h)), copy.(harmonics(h)), copy(bloch(h)))
+    lat, copy(blockstructure(h)), copy_harmonics(h), copy(bloch(h)))
 
 copy_lattice(h::Hamiltonian) = Hamiltonian(
     copy(lattice(h)), blockstructure(h), harmonics(h), bloch(h))
 
 copy_harmonics_shallow(h::Hamiltonian) = Hamiltonian(
-    lattice(h), blockstructure(h), copy(harmonics(h)), bloch(h))
+    lattice(h), blockstructure(h), ReadOnlyVector(copy(harmonics(h))), bloch(h))
 
-function LinearAlgebra.ishermitian(h::Hamiltonian)
-    for hh in h.harmonics
-        isassigned(h, -hh.dn) || return false
-        flat(hh.h) ≈ h[-hh.dn]' || return false
-    end
-    return true
-end
-
-# Eigenstate-based algorithms (Lehmann sums, densitymatrix) assume orthonormal eigenstates
-function check_hermitian(h::Hamiltonian)
-    ishermitian(h) ||
-        argerror("Required a Hermitian Hamiltonian, but received a non-Hermitian one")
-    return h
-end
+# frozen copy of harmonics(h), with the same order
+copy_harmonics(h::Hamiltonian) = ReadOnlyVector(copy.(harmonics(h)))
 
 function Base.:(==)(h::Hamiltonian, h´::Hamiltonian)
     hs = sort(h.harmonics, by = har -> har.dn)
@@ -1662,10 +1673,6 @@ function Base.copy(p::ParametricHamiltonian)
         copy.(p.modifiers), copy.(p.allptrs), copy(p.allparams))
     return p´
 end
-
-
-LinearAlgebra.ishermitian(::ParametricHamiltonian) =
-    argerror("`ishermitian(::ParametricHamiltonian)` not supported, as the result can depend on the values of parameters.")
 
 function copy_lattice(p::ParametricHamiltonian)
     lat = copy(lattice(p))

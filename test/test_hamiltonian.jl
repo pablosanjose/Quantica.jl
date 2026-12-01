@@ -1,6 +1,7 @@
 using Quantica: Hamiltonian, ParametricHamiltonian, BarebonesOperator, OrbitalSliceMatrix, SparseMatrixCSC,
       sites, nsites, nonsites, nhoppings, coordination, flat, hybrid, transform!, nnz, nonzeros, dcell, harmonics,
       parent_hamiltonian, call!, Serializer, AppliedSerializer, σ
+using Quantica.SparseArrays: sparse
 
 @testset "basic hamiltonians" begin
     presets = (LatticePresets.linear, LatticePresets.square, LatticePresets.triangular, LatticePresets.honeycomb,
@@ -52,6 +53,63 @@ using Quantica: Hamiltonian, ParametricHamiltonian, BarebonesOperator, OrbitalSl
     @test convert(Hamiltonian{3}, h) isa Hamiltonian{<:Any,3}
     h = LP.honeycomb() |> hamiltonian(@hopping((; t=1) -> t*SA[1 0], sublats = :B => :A) |> plusadjoint, orbitals = (1,2))
     @test ishermitian(h())
+end
+
+@testset "hamiltonian hermiticity and harmonic order" begin
+    # tolerance is global, not per harmonic: rounding-level noise next to O(1) terms is fine
+    h = LP.linear() |> onsite(1) + hopping((r, dr) -> dr[1] > 0 ? 1e-18 : 0.0)
+    @test ishermitian(h)
+    # a stored, all-zero harmonic without a -dn partner
+    h = LP.linear() |> onsite(1) + hopping(0, dcells = (1,))
+    @test ishermitian(h)
+    @test !ishermitian(LP.linear() |> onsite(1) + hopping(1, dcells = (1,)))
+    # same tolerance as the eigensolver's check on Bloch matrices
+    h = LP.linear() |> hopping((r, dr) -> dr[1] > 0 ? 1.0 : 1.0 + 1e-10)
+    @test !ishermitian(h) && !Quantica.ishermitian_approx(Matrix(h(0.3)))
+    @test ishermitian(h; rtol = 1e-8)
+    # multiorbital, 2D, with intercell hoppings
+    h = LP.honeycomb() |> hamiltonian(onsite(SA[1 im; -im 2], sublats = :B) +
+        hopping(SA[0 1; 1 0], range = 1) + hopping(SA[1 1; 1 1]), orbitals = 2)
+    @test ishermitian(h) && ishermitian(reverse(h))
+    @test allocs(ishermitian, h) == 0
+    # Each path of ishermitian, with Hamiltonians built from given harmonics (dn = 0, and
+    # optionally a (1, -1) pair). sp(...) keeps explicit zeros as stored entries
+    h0 = LP.linear() |> supercell(3) |> hopping(1)
+    bs, b = Quantica.blockstructure(h0), Quantica.bloch(h0)
+    sp(I, J, V) = sparse(I, J, ComplexF64.(V), 3, 3)
+    har(dn, A) = Quantica.Harmonic(SA[dn], Quantica.HybridSparseMatrix(bs, A))
+    herm(A0) = ishermitian(Hamiltonian(lattice(h0), bs, [har(0, A0)], b))
+    herm(A0, A1, A1´) = ishermitian(Hamiltonian(lattice(h0), bs, [har(0, A0), har(1, A1), har(-1, A1´)], b))
+    # dn = 0: real diagonal, matched (1,2)/(2,1), and zero (3,1) and (2,3) without partners
+    @test herm(sp(SA[1, 1, 2, 3, 2], SA[1, 2, 1, 1, 3], SA[2, 1+im, 1-im, 0, 0]))
+    @test !herm(sp(SA[1], SA[1], SA[im]))          # imaginary diagonal
+    @test !herm(sp(SA[2], SA[3], SA[1]))           # upper entry without partner
+    @test !herm(sp(SA[3], SA[1], SA[1]))           # lower entry without partner
+    # (1, -1) pair: matched A1[1,2]/A1´[2,1], and zero A1[3,3] and A1´[1,1] without partners
+    Z = sp(SA[1], SA[1], SA[0])
+    @test herm(Z, sp(SA[1, 3], SA[2, 3], SA[2, 0]), sp(SA[2, 1], SA[1, 1], SA[2, 0]))
+    @test !herm(Z, sp(SA[1, 3], SA[2, 3], SA[2, 0]), sp(SA[2, 1], SA[1, 1], SA[2, 1]))
+    # duplicate dn are rejected, also if not adjacent after sorting, e.g. [1], [-1], [1]
+    h = LP.linear() |> hopping(1)
+    hars = harmonics(h)
+    @test_throws ArgumentError Hamiltonian(lattice(h), Quantica.blockstructure(h), [hars; hars[2]], Quantica.bloch(h))
+    # the order of harmonics is frozen after construction
+    h = LP.linear() |> hopping(1)
+    @test_throws Base.CanonicalIndexError sort!(harmonics(h))
+    @test_throws MethodError push!(harmonics(h), harmonics(h)[2])
+    # reverse swaps the order within (dn, -dn) pairs. Copies must not re-sort them, since
+    # modifiers point to harmonics by index. Pairs stay adjacent, so that Bloch matrices
+    # remain bitwise Hermitian (#422)
+    h = LP.linear() |> supercell(2) |> hopping(1) + @hopping((r, dr; t = 0) -> im * t * dr[1]) +
+        @onsite((r; o = 0) -> o * r[1])
+    hr = reverse(h)
+    m = hr(0.3; t = 0.7, o = 0.2)
+    @test m ≈ h(-0.3; t = 0.7, o = 0.2)
+    @test m == m'
+    for f in (copy, Quantica.minimal_callsafe_copy)
+        m´ = f(hr)(0.3; t = 0.7, o = 0.2)
+        @test m´ ≈ m && m´ == m´'
+    end
 end
 
 @testset "hamiltonian aliasing" begin
@@ -303,6 +361,23 @@ end
     h´´´ = h´ |> @hopping!((t; d = 0.5) -> t * d)
     @test h(SA[0.2,0.3,0.4]) ≈ h´(SA[0.3]; ϕ = SA[0.2,0.4]) ≈ h´´(SA[0.3,0.4]) ≈ h´´´(SA[0.3]; ϕ = SA[0.2,0.4], d = 1)
     @test !(h(SA[0.2,0.3,0.4]) ≈ h´´´(SA[0.3]; ϕ = SA[0.2,0.4]))
+
+    # stitched harmonics with equal |dn| but in a different order than in the parent
+    lat = lattice(sublat((0,0,0), name = :A), sublat((0.1,0.2,0.3), name = :B); bravais = SA[1 0 0; 0 1 0; 0 0 1])
+    h = lat |> onsite(1) + hopping(1, dcells = [SA[0,1,0], SA[0,-1,0]], range = 3) +
+        hopping(2, dcells = [SA[1,0,1], SA[-1,0,-1]], sublats = :A => :A, range = 3) |>
+        @hopping!((t; s = 1) -> s * t)
+    h´ = stitch(h, (0.3, :, :))
+    m = copy(h´(SA[0.2, 0.1]; s = 2))
+    h´(SA[0.2, 0.1]; s = 5)
+    @test h´(SA[0.2, 0.1]; s = 2) == m ≈ h(SA[0.3, 0.2, 0.1]; s = 2)
+    # stitched harmonic with more stored entries than any of its parent harmonics
+    h = LP.square() |> supercell(1, 8) |> onsite(1) +
+        hopping(1, range = 5, region = (r, dr) -> dr[2] ≈ dr[1]) |> @hopping!((t; s = 1) -> s * t)
+    h´ = stitch(h, (0.3, :))
+    m = copy(h´(SA[0.2]; s = 2))
+    h´(SA[0.2]; s = 5)
+    @test h´(SA[0.2]; s = 2) == m ≈ h(SA[0.3, 0.2]; s = 2)
 
     # sync state bug #389
     h = @stitch(LP.honeycomb() |> hamiltonian(@onsite((; µ = 0.0) -> -µ*σ.z), orbitals=2), SA[1], ϕ) |> @onsite!((o; v=1) -> o + v*σ.z);

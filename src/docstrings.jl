@@ -727,10 +727,14 @@ julia> ph = h |> @hopping!((t; p = 3) -> p*t); ph[region = RP.square(1)]
 hamiltonian
 
 """
-    ishermitian(h::Hamiltonian)
+    ishermitian(h::Hamiltonian; rtol = 64 * eps(T))
 
 Check whether `h` is Hermitian. This is not supported for `h::ParametricHamiltonian`, as the
 result can depend of the specific values of its parameters.
+
+The comparison of each matrix element with its Hermitian conjugate is done up to an absolute
+tolerance `rtol * maximum(abs, h)`, where the maximum is taken over the elements of all
+Bloch harmonics of `h`, and `T` is the real number type of `h`.
 
 """
 ishermitian
