@@ -58,6 +58,18 @@ using LinearAlgebra
     @test T(1.99999999999) ≈ 2
     @test T(2.00000000001) ≈ 1
 
+    # Broken time-reversal symmetry conductance
+    model(Δ) = onsite(-0.2*σ.z + Δ * σ.x) - hopping((r, dr) -> SA[cis(0.05dr[1]) 0; 0 -cis(-0.05dr[1])])
+    lead(Δ) = LP.linear() |> hamiltonian(model(Δ); orbitals = Val(2)) |> greenfunction(GS.Schur(boundary = 0))
+    g = LP.linear() |> supercell(region = r -> 0 <= r[1] <= 4) |> hamiltonian(model(0.0); orbitals = Val(2)) |>
+        attach(lead(0.0); region = r -> r[1] ≈ 0, reverse = true) |> attach(lead(0.1); region = r -> r[1] ≈ 4) |> greenfunction
+    ω = 0.05
+    sω = scattering(g)(ω)
+    r = sω[1,1]
+    e, h = 1, 2     # lead modes are ordered (electron, hole) here, so r[h,e] = r_{h←e}
+    @test conductance(g[1]; nambu = true)(ω) ≈ 1-abs2(r[e,e])+abs2(r[h,e])
+    @test transmission(g[2,1])(ω) ≈ sum(abs2, sω[2,1])
+
     # Schur velocity classifier stability
     nnn(dr, ϕ) = ifelse(iseven(round(Int, atan(dr[2], dr[1])/(pi/3))), cis(ϕ), cis(-ϕ))
     haldane_hop(sub, ϕ) = @hopping((r, dr; α = Returns(0)) -> α(r)/(6√3)*nnn(dr, ϕ), sublats = sub=>sub, range = (0.9,1.1))
