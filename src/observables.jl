@@ -239,8 +239,8 @@ maybe_trace(m) = tr(m)
 # conductance(gs::GreenSlice; nambu = false) -> G(ω; params...)::Real
 #   For gs = g[i::Int, j::Int = i] -> we get zero temperature Gᵢⱼ = dIᵢ/dVⱼ in units of e^2/h
 #   where i, j are contact indices
-#       Gᵢⱼ =  e^2/h × Tr{[δᵢⱼi(Gʳ-Gᵃ)Γⁱ-GʳΓⁱGᵃΓʲ]}         (nambu = false)
-#       Gᵢⱼ =  e^2/h × Tr{[δᵢⱼi(Gʳ-Gᵃ)Γⁱτₑ-GʳΓⁱτzGᵃΓʲτₑ]}   (nambu = true)
+#       Gᵢⱼ =  e^2/h × Tr{[δᵢⱼi(Gʳ-Gᵃ)Γⁱ-GᵃΓⁱGʳΓʲ]}         (nambu = false)
+#       Gᵢⱼ =  e^2/h × Tr{[δᵢⱼi(Gʳ-Gᵃ)Γⁱτₑ-GᵃΓⁱτzGʳΓʲτₑ]}   (nambu = true)
 #   and where τₑ = [1 0; 0 0] and τz = [1 0; 0 -1] in Nambu space, and ω = eV.
 #region
 
@@ -250,9 +250,9 @@ struct Conductance{T,E,L,C,G<:GreenFunction{T,E,L}}
     j::Int                        # contact index for Vⱼ
     τezdiag::Tuple{C,C}           # diagonal of τₑ and τz, or (missing, missing)
     Γ::Matrix{Complex{T}}         # prealloc workspace for selfenergy! (over all contacts)
-    GrΓi::Matrix{Complex{T}}      # prealloc workspace GʳⱼᵢΓⁱ
-    GaΓj::Matrix{Complex{T}}      # prealloc workspace GᵃᵢⱼΓʲ
-    GΓGΓ::Matrix{Complex{T}}      # prealloc workspace GʳⱼᵢΓⁱGᵃᵢⱼΓʲ
+    GrΓj::Matrix{Complex{T}}      # prealloc workspace GʳᵢⱼΓʲ
+    GaΓi::Matrix{Complex{T}}      # prealloc workspace GᵃⱼᵢΓⁱ
+    GΓGΓ::Matrix{Complex{T}}      # prealloc workspace GᵃⱼᵢΓⁱGʳᵢⱼΓʲ
 end
 
 #region ## Constructors ##
@@ -271,10 +271,10 @@ function conductance(gs::GreenSlice{T}; nambu = false) where {T}
     else
         τezdiag = (missing, missing)
     end
-    GrΓi = Matrix{Complex{T}}(undef, nj, ni)
-    GaΓj = Matrix{Complex{T}}(undef, ni, nj)
+    GrΓj = Matrix{Complex{T}}(undef, ni, nj)
+    GaΓi = Matrix{Complex{T}}(undef, nj, ni)
     GΓGΓ = Matrix{Complex{T}}(undef, nj, nj)
-    return Conductance(g, i, j, τezdiag, Γ, GrΓi, GaΓj, GΓGΓ)
+    return Conductance(g, i, j, τezdiag, Γ, GrΓj, GaΓi, GΓGΓ)
 end
 
 #endregion
@@ -287,31 +287,32 @@ biascontact(G) = G.j
 
 function (G::Conductance)(ω; params...)
     τe, τz = G.τezdiag
-    GΓGΓτ, gʳⱼᵢ, Γi = GΓGΓτ_gr_Γ(G, τz, ω; params...)
-    # the -Tr{GʳΓⁱτzGᵃΓʲτₑ} term
+    GΓGΓτ, gʳᵢⱼ, Γj = GΓGΓτ_gr_Γ(G, τz, ω; params...)
+    # the -Tr{GᵃΓⁱτzGʳΓʲτₑ} term
     cond = - real(trace_tau(GΓGΓτ, τe))        # simple trace if τe is missing
     if G.i == G.j
         # add the Tr(i(Gʳ-Gᵃ)Γⁱτₑ) term
-        gmg = gʳⱼᵢ
-        gᵃᵢⱼ = gʳⱼᵢ'
-        gmg .-= gᵃᵢⱼ
-        iGmGΓ = mul!(GΓGΓτ, gmg, Γi, im, 0)
+        gmg = gʳᵢⱼ
+        gᵃⱼᵢ = gʳᵢⱼ'
+        gmg .-= gᵃⱼᵢ
+        iGmGΓ = mul!(GΓGΓτ, gmg, Γj, im, 0)
         cond += real(trace_tau(iGmGΓ, τe))      # simple trace if τe is missing
     end
     return cond
 end
 
+# Tr{GᵃΓⁱτzGʳΓʲτₑ}, gr, Γj
 function GΓGΓτ_gr_Γ(G::Conductance, τ, ω; params...)
     gω = call!(G.g, ω; params...)
-    gʳⱼᵢ = gω[G.j, G.i]
-    gᵃᵢⱼ = gʳⱼᵢ'
-    Γi = selfenergy!(G.Γ, gω, G.i; onlyΓ = true)
-    mul!(G.GrΓi, gʳⱼᵢ, Γi)
-    Γj = G.i == G.j ? Γi : selfenergy!(G.Γ, gω, G.j; onlyΓ = true)
-    mul!(G.GaΓj, gᵃᵢⱼ, Γj)
-    mul_tau!(G.GrΓi, τ)                        # no-op if τ is missing
-    mul!(G.GΓGΓ, G.GrΓi, G.GaΓj)
-    return G.GΓGΓ, gʳⱼᵢ, Γi
+    gʳᵢⱼ = gω[G.i, G.j]
+    gᵃⱼᵢ = gʳᵢⱼ'
+    Γj = selfenergy!(G.Γ, gω, G.j; onlyΓ = true)
+    mul!(G.GrΓj, gʳᵢⱼ, Γj)
+    Γi = G.i == G.j ? Γj : selfenergy!(G.Γ, gω, G.i; onlyΓ = true)
+    mul!(G.GaΓi, gᵃⱼᵢ, Γi)
+    mul_tau!(G.GaΓi, τ)                        # no-op if τ is missing
+    mul!(G.GΓGΓ, G.GaΓi, G.GrΓj)
+    return G.GΓGΓ, gʳᵢⱼ, Γj
 end
 
 #endregion
