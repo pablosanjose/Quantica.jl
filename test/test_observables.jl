@@ -1,4 +1,4 @@
-using Quantica: GreenFunction, GreenSlice, GreenSolution, OrbitalSliceMatrix, Diagonal
+using Quantica: GreenFunction, GreenSlice, GreenSolution, OrbitalSliceMatrix, Diagonal, σ
 
 using ArnoldiMethod  # for KPM bandrange
 using LinearAlgebra
