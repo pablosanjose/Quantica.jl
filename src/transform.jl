@@ -245,14 +245,20 @@ end
 #region
 
 macro stitch(h, phases_or_axes, name)
-    quote
-        wp, wa, ua = split_axes($(esc(h)), $(esc(phases_or_axes)))
-        was = SVector(wa)
-        mod = @hopping!((t, i, j; $name = $missing) -->
-            t * blochfactor((cell(i) - cell(j))[was], $(esc(name))); dcells = !iszero)
-        h´ = $(esc(h)) |> mod
-        isempty(wa) ? h´ : _stitch(h´, wp, wa, ua)
-    end
+    return :(Quantica.stitch_param($(esc(h)), $(esc(phases_or_axes)), Val($(QuoteNode(name)))))
+end
+
+# A plain function instead of a nested @hopping! inside @stitch: hygiene of escaped symbols
+# within nested macro calls changed in Julia 1.14, so the kwarg and its use in the body
+# could not be made to resolve to the same binding across versions.
+function stitch_param(h, phases_or_axes, ::Val{P}) where {P}
+    wp, wa, ua = split_axes(h, phases_or_axes)
+    was = SVector(wa)
+    f(t, i, j; kw...) = t * blochfactor((cell(i) - cell(j))[was], get(kw, P, missing))
+    sel = hopselector_infrange(; dcells = !iszero)
+    mod = HoppingModifier(ParametricFunction{3}(f, [P]), sel, false)
+    h´ = h |> mod
+    return isempty(wa) ? h´ : _stitch(h´, wp, wa, ua)
 end
 
 #endregion
