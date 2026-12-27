@@ -67,15 +67,25 @@ call!_output(s::SelfEnergyGenericSolver) = s.Σ
 needs_omega_shift(s::SelfEnergyGenericSolver) = needs_omega_shift(parent(s.gslice))
 
 function minimal_callsafe_copy(s::SelfEnergyGenericSolver)
-    hcoupling´ = minimal_callsafe_copy(s.hcoupling)
+    gslice´ = minimal_callsafe_copy(s.gslice)
+    hcoupling´ = copy_hcoupling(s.hcoupling, hamiltonian(s.gslice), hamiltonian(gslice´))
     s´ = SelfEnergyGenericSolver(
         hcoupling´,
-        minimal_callsafe_copy(s.V´, hcoupling´),
-        minimal_callsafe_copy(s.gslice),
-        minimal_callsafe_copy(s.V, hcoupling´),
+        minimal_callsafe_copy(s.V´, hcoupling´, s.hcoupling),
+        gslice´,
+        minimal_callsafe_copy(s.V, hcoupling´, s.hcoupling),
         copy(s.V´g), copy(s.Σ))
     return s´
 end
+
+# If hcoupling aliases the harmonics of the bath hamiltonian h (as in leads with contacts), its
+# copy must alias those of the copy h´, so that V and V´ are updated by calls to gslice´
+copy_hcoupling(hcoupling, h, h´) = minimal_callsafe_copy(hcoupling)
+
+copy_hcoupling(hcoupling::H, h::H, h´::H) where {H<:Hamiltonian} =
+    harmonics(hcoupling) === harmonics(h) ?
+        Hamiltonian(lattice(hcoupling), blockstructure(h´), harmonics(h´), bloch(h´)) :
+        minimal_callsafe_copy(hcoupling)
 
 function selfenergy_plottables(s::SelfEnergyGenericSolver, ls::LatticeSlice)
     p1 = s.hcoupling

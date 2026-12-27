@@ -294,6 +294,13 @@ end
     g´ = Quantica.minimal_callsafe_copy(g);
     @test g´(0, o = 0)[] == g(0, o = 0)[]
     @test g´(0, o = 1)[] == g(0, o = 1)[]
+    # lead with its own contacts, whose hamiltonian is aliased by the self-energy solver
+    glead = LP.linear() |> @hopping((; t = 1) -> t) |> attach(@onsite((ω; Γ = 1) -> -im * Γ), cells = 1) |> greenfunction(GS.Schur(boundary = 0))
+    g = LP.linear() |> hopping(1) |> supercell |> attach(glead) |> greenfunction
+    g´ = Quantica.minimal_callsafe_copy(g)
+    m = g(0.2, t = 2)[]
+    @test g´(0.2, t = 3)[] != m
+    @test g´(0.2, t = 2)[] == m == g(0.2, t = 2)[]
     # two leads from the same g
     glead = LP.honeycomb() |> onsite(4) - hopping(1) |> supercell(4,2) |> supercell((0,-1))|> greenfunction(GS.Schur(boundary = 0));
     g = LP.honeycomb() |> onsite(4) - hopping(1) |> supercell(4,5) |> supercell |>
