@@ -325,9 +325,9 @@ function minimal_callsafe_copy(s::SelfEnergyCouplingSchurSolver)
     hcoupling´ = minimal_callsafe_copy(s.hcoupling)
     gunit´ = minimal_callsafe_copy(s.gunit)
     s´ = SelfEnergyCouplingSchurSolver(gunit´, hcoupling´,
-        minimal_callsafe_copy(s.V´, hcoupling´),
+        minimal_callsafe_copy(s.V´, hcoupling´, s.hcoupling),
         inverse_green(solver(gunit´)),      # alias of the invgreen from the solver
-        minimal_callsafe_copy(s.V, hcoupling´))
+        minimal_callsafe_copy(s.V, hcoupling´, s.hcoupling))
     return s´
 end
 

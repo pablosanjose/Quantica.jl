@@ -1201,10 +1201,7 @@ Base.size(s::SparseMatrixView, i...) = size(s.mat, i...)
 minimal_callsafe_copy(s::SparseMatrixView) =
     SparseMatrixView(view(copy(parent(s.matview)), s.matview.indices...), copy(s.mat), s.ptrs)
 
-minimal_callsafe_copy(s::SparseMatrixView, aliasham) =
-    SparseMatrixView(view(call!_output(aliasham), s.matview.indices...), copy(s.mat), s.ptrs)
-
-# for a view of any harmonic of ham, not only of call!_output(ham). aliasham is a copy of ham
+# s is a view of any harmonic of ham, and aliasham is a copy of ham
 function minimal_callsafe_copy(s::SparseMatrixView, aliasham, ham)
     i = findfirst(har -> flat_unsafe(har) === parent(s.matview), harmonics(hamiltonian(ham)))
     mat´ = flat_unsafe(harmonics(hamiltonian(aliasham))[i])
