@@ -375,8 +375,9 @@ function SelfEnergy(hparent::AbstractHamiltonian, glead::GreenFunctionSchurLead1
     # find lead site index in lslead for each site in lsparent
     leadsites, displacement = lead_siteind_foreach_parent_siteind(lsparent, lslead, transform)
     displacement += bravais_matrix(hamiltonian(glead)) * SA[xunit]
-    # convert lead site indices to lead orbital indices using lead's ContactOrbitals
-    leadorbs = reordered_site_orbitals(leadsites, cellsdict(contactorbitals(glead)))
+    # convert indices of lead surface sites to orbital indices in the lead unit cell
+    surfaceorbs = orbindices(only(cellsdict(lslead)))
+    leadorbs = surfaceorbs[reordered_site_orbitals(leadsites, lslead)]
 
     # build V and V´ as a leadorbs reordering of inter-cell harmonics of hcoupling
     hcoupling = copy_lattice(hamiltonian(glead))  # careful, not parent, which could be a ParametricHamiltonian
