@@ -8,7 +8,7 @@ using LinearAlgebra
     h0 = LP.square() |> hamiltonian(hopping(SA[0 1; 1 0]), orbitals = 2) |> supercell(region = RP.circle(10))
     s0 = GS.SparseLU()
     s0´ = GS.Spectrum()
-    h1 = LP.square() |> hamiltonian(@onsite((; o = 1) -> o*I) + hopping(SA[0 1; 1 0]), orbitals = 2) |> supercell((1,0), region = r -> abs(r[2]) < 2)
+    h1 = LP.square() |> hamiltonian(@onsite((; o = 1) -> o*I) + @hopping((; t = 1) -> t*SA[0 1; 1 0]), orbitals = 2) |> supercell((1,0), region = r -> abs(r[2]) < 2)
     s1 = GS.Schur()
     s1´ = GS.Schur(boundary = -1)
     sites´ = (; region = r -> abs(r[2]) < 2 && r[1] == 0)
@@ -31,6 +31,15 @@ using LinearAlgebra
             oh = h |> attach(glead, hopping(I; range = (1,2)); sites´...)
             testgreen(oh, s)
         end
+    end
+
+    # copies of g should see the parameters of attached leads, without and with contacts. We change x
+    # because h1 is aliased by both leads, so it keeps the last x used
+    glead = h1 |> attach(mod; sites´...) |> greenfunction(s1´)
+    for (x, oh) in ((2, attach(h0, g1´, hopping(I; range = (1,2)); sites´...)), (3, attach(h0, glead; sites´...)))
+        g = greenfunction(oh)
+        g´ = Quantica.minimal_callsafe_copy(g)
+        @test g´(0.2, o = x, t = x)[1] == g(0.2, o = x, t = x)[1]
     end
 
     # decay_lengths
