@@ -297,8 +297,8 @@ function simplify_matrixblock(mat::AbstractMatrix, viewrows, viewcols, rows, col
     return MatrixBlock(mat, rows´, cols´)
 end
 
-simplify_indices(viewinds, inds) =
-    invpermute!(convert(Vector{Int}, inds), viewinds)
+# inds can be aliased by other objects (e.g. Contacts), so we need to copy before permuting
+simplify_indices(viewinds, inds) = invpermute!(Vector{Int}(inds), viewinds)
 
 #endregion
 

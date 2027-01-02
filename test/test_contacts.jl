@@ -78,4 +78,10 @@ using LinearAlgebra
     gR = h |> attach(glead, cells = SA[0], reverse = true) |> greenfunction(GS.Schur(boundary = -1))
     gL = h |> attach(glead, cells = SA[0]) |> greenfunction(GS.Schur(boundary = 1))
     @test gR[](0.01) ≈ gL[](0.01)
+
+    # the sites of a contact can have a different order than those of the lead
+    ladder(s) = LP.square() |> supercell((1,0), region = r -> 0 <= s*r[2] <= 1) |> hamiltonian(onsite(r -> s*r[2]) - hopping(1))
+    glead = ladder(1) |> greenfunction(GS.Schur(boundary = 0))
+    g, g´ = ladder(1) |> supercell |> attach(glead) |> greenfunction, ladder(-1) |> supercell |> attach(glead, transform = r -> -r) |> greenfunction
+    @test tr(g(0.2)[1]) ≈ tr(g´(0.2)[1])
 end
