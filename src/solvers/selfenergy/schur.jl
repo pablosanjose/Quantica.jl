@@ -323,12 +323,23 @@ isreversed(s::SelfEnergyCouplingSchurSolver) = isreversed(schursolver(s))
 
 function minimal_callsafe_copy(s::SelfEnergyCouplingSchurSolver)
     hcoupling´ = minimal_callsafe_copy(s.hcoupling)
-    gunit´ = minimal_callsafe_copy(s.gunit)
+    gunit´ = copy_gunit(s.gunit)
     s´ = SelfEnergyCouplingSchurSolver(gunit´, hcoupling´,
         minimal_callsafe_copy(s.V´, hcoupling´, s.hcoupling),
         inverse_green(solver(gunit´)),      # alias of the invgreen from the solver
         minimal_callsafe_copy(s.V, hcoupling´, s.hcoupling))
     return s´
+end
+
+# The hamiltonian of gunit aliases the unit cell harmonic of hlead, which is how it sees its
+# parameters. The copies must be aliased too, so we cannot use minimal_callsafe_copy(gunit)
+function copy_gunit(gunit)
+    contacts´ = minimal_callsafe_copy(contacts(gunit))
+    hlead´ = solver(only(selfenergies(contacts´))).hlead
+    h0´ = unitcell_hamiltonian(hlead´)
+    parent´ = Hamiltonian(lattice(gunit), blockstructure(h0´), harmonics(h0´), bloch(h0´))
+    solver´ = minimal_callsafe_copy(solver(gunit), parent´, contacts´)
+    return GreenFunction(parent´, solver´, contacts´)
 end
 
 function selfenergy_plottables(s::SelfEnergyCouplingSchurSolver, ls::LatticeSlice)
